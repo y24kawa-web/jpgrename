@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Photo Date Renamer</title>
+    <script src="https://cdn.jsdelivr.net/npm/exif-js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        .drop-shadow-soft { box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08); }
+    </style>
+</head>
+<body class="bg-slate-50 min-h-screen text-slate-800 font-sans">
+
+    <div class="max-w-4xl mx-auto py-10 px-4">
+        <header class="mb-8 text-center">
+            <h1 class="text-3xl font-bold text-slate-900 mb-2">📸 Photo Date Renamer</h1>
+            <p class="text-slate-600">写真の撮影日時（EXIF）を元にファイル名を一括変更します</p>
+            <p class="text-xs text-red-500 mt-2 font-medium">※ Chrome / Edge などの最新ブラウザで動作します。実行前にバックアップを推奨します。</p>
+        </header>
+
+        <div class="bg-white rounded-2xl p-6 drop-shadow-soft mb-6">
+            <div class="flex flex-wrap gap-4 justify-center mb-6">
+                <button id="selectDirBtn" class="bg-blue-600 hover:bg-blue-700 text-white px-6 py-3 rounded-full font-bold transition-all flex items-center gap-2">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
+                        <path fill-rule="evenodd" d="M3 7a2 2 0 012-2h4l2 2h4a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z" clip-rule="evenodd" />
+                    </svg>
+                    フォルダーを選択
+                </button>
+                <button id="renameBtn" disabled class="bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white px-6 py-3 rounded-full font-bold transition-all flex items-center gap-2">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
+                        <path fill-rule="evenodd" d="M4 2a1 1 0 011 1v2.101a7.002 7.002 0 0111.601 2.566 1 1 0 11-1.885.666A5.002 5.002 0 005.999 7H9a1 1 0 010 2H4a1 1 0 01-1-1V3a1 1 0 011-1zm.008 9.057a1 1 0 011.276.61A5.002 5.002 0 0014.001 13H11a1 1 0 110-2h5a1 1 0 011 1v5a1 1 0 11-2 0v-2.101a7.002 7.002 0 01-11.601-2.566 1 1 0 01.61-1.276z" clip-rule="evenodd" />
+                    </svg>
+                    名前を変更する
+                </button>
+            </div>
+
+            <div id="statusInfo" class="text-sm text-center text-slate-500 mb-4">
+                フォルダーを選択してください。
+            </div>
+
+            <div class="overflow-hidden border border-slate-200 rounded-xl">
+                <table class="w-full text-left text-sm border-collapse">
+                    <thead class="bg-slate-100 border-b border-slate-200">
+                        <tr>
+                            <th class="px-4 py-3 font-semibold">現在のファイル名</th>
+                            <th class="px-4 py-3 font-semibold">撮影日時</th>
+                            <th class="px-4 py-3 font-semibold">変更後の名前</th>
+                        </tr>
+                    </thead>
+                    <tbody id="fileList" class="divide-y divide-slate-100">
+                        <tr>
+                            <td colspan="3" class="px-4 py-10 text-center text-slate-400 italic">ファイルが読み込まれていません</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal for Progress -->
+    <div id="progressModal" class="fixed inset-0 bg-slate-900/50 backdrop-blur-sm hidden flex items-center justify-center z-50">
+        <div class="bg-white p-8 rounded-2xl max-w-sm w-full text-center drop-shadow-soft">
+            <div id="spinner" class="inline-block animate-spin rounded-full h-12 w-12 border-4 border-blue-500 border-t-transparent mb-4"></div>
+            <h3 id="progressTitle" class="text-xl font-bold mb-2">処理中...</h3>
+            <p id="progressText" class="text-slate-600 mb-4">しばらくお待ちください。</p>
+            <div class="w-full bg-slate-200 rounded-full h-2.5 mb-2">
+                <div id="progressBar" class="bg-blue-600 h-2.5 rounded-full" style="width: 0%"></div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let directoryHandle = null;
+        let fileEntries = [];
+
+        const selectDirBtn = document.getElementById('selectDirBtn');
+        const renameBtn = document.getElementById('renameBtn');
+        const fileListBody = document.getElementById('fileList');
+        const statusInfo = document.getElementById('statusInfo');
+        const progressModal = document.getElementById('progressModal');
+        const progressBar = document.getElementById('progressBar');
+        const progressText = document.getElementById('progressText');
+
+        // Check compatibility
+        if (!window.showDirectoryPicker) {
+            statusInfo.innerHTML = '<span class="text-red-500 font-bold">お使いのブラウザは File System Access API に対応していません。Chrome か Edge をお使いください。</span>';
+            selectDirBtn.disabled = true;
+        }
+
+        // Folder selection
+        selectDirBtn.addEventListener('click', async () => {
+            try {
+                directoryHandle = await window.showDirectoryPicker();
+                await scanFiles();
+            } catch (err) {
+                console.error(err);
+            }
+        });
+
+        async function scanFiles() {
+            fileEntries = [];
+            fileListBody.innerHTML = '';
+            statusInfo.innerText = "スキャン中...";
+            
+            let count = 0;
+            const newNamesMap = new Map(); // For collision checking
+
+            for await (const entry of directoryHandle.values()) {
+                if (entry.kind !== 'file') continue;
+                
+                const file = await entry.getFile();
+                const ext = file.name.split('.').pop().toLowerCase();
+                
+                // Process only images
+                if (['jpg', 'jpeg'].includes(ext)) {
+                    const exifData = await getExifDate(file);
+                    let newName = "";
+
+                    if (exifData) {
+                        // Format: YYYYMMDD_HHMMSS
+                        const baseName = formatExifDate(exifData);
+                        newName = `${baseName}.${ext}`;
+
+                        // Check for duplicates
+                        let suffix = 1;
+                        while (newNamesMap.has(newName)) {
+                            newName = `${baseName}-${suffix}.${ext}`;
+                            suffix++;
+                        }
+                        newNamesMap.set(newName, true);
+                    } else {
+                        // 撮影日がない場合は元のファイル名のままにする
+                        newName = file.name;
+                    }
+
+                    fileEntries.push({
+                        handle: entry,
+                        oldName: file.name,
+                        newName: newName,
+                        date: exifData || "なし"
+                    });
+                    count++;
+                }
+            }
+
+            if (fileEntries.length === 0) {
+                fileListBody.innerHTML = '<tr><td colspan="3" class="px-4 py-10 text-center text-slate-400 italic">有効な画像ファイルが見つかりませんでした</td></tr>';
+                renameBtn.disabled = true;
+                statusInfo.innerText = "画像が見つかりませんでした。";
+            } else {
+                renderTable();
+                // 変更が必要なファイルがある場合のみボタンを有効化
+                const hasChanges = fileEntries.some(e => e.newName !== e.oldName);
+                renameBtn.disabled = !hasChanges;
+                statusInfo.innerText = `${count} 個の画像を読み込みました（変更対象: ${fileEntries.filter(e => e.newName !== e.oldName).length} 件）。`;
+            }
+        }
+
+        function getExifDate(file) {
+            return new Promise((resolve) => {
+                EXIF.getData(file, function() {
+                    const dateStr = EXIF.getTag(this, "DateTimeOriginal");
+                    resolve(dateStr || null);
+                });
+            });
+        }
+
+        function formatExifDate(str) {
+            // EXIF format: "2023:10:25 14:30:05"
+            const parts = str.split(/[ :]/);
+            if (parts.length < 6) return "unknown_date";
+            // YYYYMMDD_HHMMSS
+            return `${parts[0]}${parts[1]}${parts[2]}_${parts[3]}${parts[4]}${parts[5]}`;
+        }
+
+        function renderTable() {
+            fileListBody.innerHTML = fileEntries.map(entry => {
+                const isChanged = entry.oldName !== entry.newName;
+                const newNameClass = isChanged ? "font-bold text-blue-600" : "text-slate-400 italic";
+                const rowClass = isChanged ? "bg-blue-50/30 hover:bg-blue-50 transition-colors" : "hover:bg-slate-50 transition-colors";
+                
+                return `
+                    <tr class="${rowClass}">
+                        <td class="px-4 py-3 font-mono text-xs">${entry.oldName}</td>
+                        <td class="px-4 py-3 text-xs text-slate-500">${entry.date}</td>
+                        <td class="px-4 py-3 text-xs ${newNameClass}">${isChanged ? entry.newName : '(変更なし)'}</td>
+                    </tr>
+                `;
+            }).join('');
+        }
+
+        // Rename logic
+        renameBtn.addEventListener('click', async () => {
+            const validEntries = fileEntries.filter(e => e.newName !== e.oldName);
+            
+            if (validEntries.length === 0) {
+                showMessage("変更が必要なファイルはありません。");
+                return;
+            }
+
+            if (!confirm(`${validEntries.length} 件のファイルをリネームしますか？\n（撮影日がないファイルはスキップされます）`)) return;
+
+            progressModal.classList.remove('hidden');
+            let successCount = 0;
+            let failCount = 0;
+
+            for (let i = 0; i < validEntries.length; i++) {
+                const entry = validEntries[i];
+                try {
+                    await entry.handle.move(entry.newName);
+                    successCount++;
+                } catch (err) {
+                    console.error(`Error renaming ${entry.oldName}:`, err);
+                    failCount++;
+                }
+                
+                const progress = Math.round(((i + 1) / validEntries.length) * 100);
+                progressBar.style.width = `${progress}%`;
+                progressText.innerText = `${i + 1} / ${validEntries.length} 処理中...`;
+            }
+
+            progressModal.classList.add('hidden');
+            showMessage(`完了！\n成功: ${successCount}件\n失敗: ${failCount}件`);
+            
+            // Refresh table
+            await scanFiles();
+        });
+
+        function showMessage(msg) {
+            const msgBox = document.createElement('div');
+            msgBox.className = "fixed bottom-10 left-1/2 -translate-x-1/2 bg-slate-800 text-white px-6 py-3 rounded-full shadow-lg z-50 animate-bounce";
+            msgBox.innerText = msg;
+            document.body.appendChild(msgBox);
+            setTimeout(() => msgBox.remove(), 4000);
+        }
+    </script>
+</body>
+</html>
